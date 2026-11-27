@@ -24,6 +24,10 @@ public interface LessonRepository extends JpaRepository<Lesson, Long> {
 
     long countByCourseId(Long courseId);
 
+    /** 已被课时绑定的点播 fileId，用于「从点播选择」时排除 */
+    @Query("select l.vodFileId from Lesson l where l.vodFileId is not null and l.vodFileId <> ''")
+    List<String> findBoundVodFileIds();
+
     @Transactional
     long deleteByCourseId(Long courseId);
 

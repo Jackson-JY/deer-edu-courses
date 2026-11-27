@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getAdminCourse, createAdminCourse, updateAdminCourse,
   createChapter, updateChapter, deleteChapter,
   createLesson, updateLesson, deleteLesson, sortLessons,
-  bindLessonVideo, listVodFiles,
+  bindLessonVideo, listVodFiles, getVodPreview,
   deleteMaterial, uploadCover, uploadMaterialFile,
   type AdminCourse, type AdminChapter, type AdminLesson, type AdminMaterial, type VodFileItem,
 } from '@/api/admin'
 import { uploadVideoToVod } from '@/utils/vod-upload'
+import { loadTCPlayer, loadTCPlayerCSS, parseCurrentTimeFromPsign } from '@/utils/tcplayer'
 
 const route = useRoute()
 const router = useRouter()
@@ -55,6 +56,44 @@ const vodFiles = ref<VodFileItem[]>([])
 const vodOffset = ref(0)
 const vodTotal = ref(0)
 const VOD_PAGE_SIZE = 20
+
+// 点播视频预览
+const previewDialog = ref(false)
+const previewName = ref('')
+const previewVideoEl = ref<HTMLVideoElement | null>(null)
+let previewPlayer: any = null
+
+async function openPreview(f: any) {
+  previewName.value = f.name || f.fileId
+  previewDialog.value = true
+  await nextTick()
+  try {
+    const cred = await getVodPreview(f.fileId)
+    await loadTCPlayer()
+    await loadTCPlayerCSS()
+    if (!previewVideoEl.value) return
+    destroyPreviewPlayer()
+    const t = parseCurrentTimeFromPsign(cred.psign) || Math.floor(Date.now() / 1000)
+    previewPlayer = new (window as any).TCPlayer(previewVideoEl.value, {
+      fileID: cred.fileId,
+      appID: Number(cred.appId),
+      psign: cred.psign,
+      t,
+      autoplay: true,
+      controls: true,
+      systemFullscreen: false,
+    })
+  } catch (err: any) {
+    ElMessage.error('预览失败：' + (err?.message || '未知错误'))
+  }
+}
+
+function destroyPreviewPlayer() {
+  if (previewPlayer && typeof previewPlayer.destroy === 'function') {
+    previewPlayer.destroy()
+  }
+  previewPlayer = null
+}
 
 // 封面上传状态
 const uploadingCover = ref(false)
@@ -646,15 +685,16 @@ onMounted(load)
         <el-button type="primary" @click="searchVod">搜索</el-button>
       </div>
       <p v-if="vodLesson" class="vod-tip">
-        绑定到课时：<b>{{ vodLesson.title }}</b>
+        绑定到课时：<b>{{ vodLesson.title }}</b>（已绑定的视频会自动隐藏）
       </p>
       <el-table v-loading="vodLoading" :data="vodFiles" border max-height="380">
-        <el-table-column prop="name" label="视频名称" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="name" label="视频名称" min-width="200" show-overflow-tooltip />
         <el-table-column label="时长" width="80">
           <template #default="{ row }">{{ fmtDuration(row.duration) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="80">
+        <el-table-column label="操作" width="120">
           <template #default="{ row }">
+            <el-button link type="primary" @click="openPreview(row)">预览</el-button>
             <el-button link type="primary" @click="chooseVod(row)">选择</el-button>
           </template>
         </el-table-column>
@@ -668,6 +708,22 @@ onMounted(load)
       </div>
       <template #footer>
         <el-button @click="vodDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 点播视频预览 -->
+    <el-dialog
+      v-model="previewDialog"
+      :title="'视频预览 · ' + previewName"
+      width="720px"
+      append-to-body
+      @closed="destroyPreviewPlayer"
+    >
+      <div class="preview-wrap">
+        <video ref="previewVideoEl" class="preview-video" playsinline />
+      </div>
+      <template #footer>
+        <el-button @click="previewDialog = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -771,6 +827,8 @@ onMounted(load)
 .vod-toolbar { display: flex; gap: 10px; margin-bottom: 12px; }
 .vod-tip { font-size: 13px; margin: 0 0 10px; color: var(--muted-foreground); }
 .vod-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 13px; }
+.preview-wrap { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius-sm); overflow: hidden; }
+.preview-video { width: 100%; height: 100%; object-fit: contain; }
 .muted { color: var(--muted-foreground); }
 @media (max-width: 768px) {
   .course-form { max-width: 100%; }

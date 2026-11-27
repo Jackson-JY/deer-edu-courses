@@ -1,10 +1,12 @@
 package com.ielts.courses.admin;
 
+import com.ielts.courses.catalog.LessonRepository;
 import com.ielts.courses.common.ApiException;
 import com.ielts.courses.common.ApiResult;
 import com.ielts.courses.common.BizCode;
 import com.ielts.courses.play.VodMediaStatusService;
 import com.ielts.courses.play.VodOpenApiClient;
+import com.ielts.courses.play.VodPsignGenerator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,15 +41,23 @@ public class AdminVodController {
     @Value("${app.tencent.vod.adaptive-definition:10}")
     private int adaptiveDefinition;
 
+    @Value("${app.tencent.vod.play-key:}")
+    private String vodPlayKey;
+
     @Value("${app.tencent.vod.upload-procedure:}")
     private String uploadProcedure;
 
     private final VodOpenApiClient vodOpenApiClient;
     private final VodMediaStatusService mediaStatusService;
+    private final VodPsignGenerator psignGenerator;
+    private final LessonRepository lessonRepository;
 
-    public AdminVodController(VodOpenApiClient vodOpenApiClient, VodMediaStatusService mediaStatusService) {
+    public AdminVodController(VodOpenApiClient vodOpenApiClient, VodMediaStatusService mediaStatusService,
+                              VodPsignGenerator psignGenerator, LessonRepository lessonRepository) {
         this.vodOpenApiClient = vodOpenApiClient;
         this.mediaStatusService = mediaStatusService;
+        this.psignGenerator = psignGenerator;
+        this.lessonRepository = lessonRepository;
     }
 
     @GetMapping("/upload-sign")
@@ -70,7 +80,7 @@ public class AdminVodController {
         ));
     }
 
-    /** 列出腾讯云点播已有视频，供课时绑定（支持按名称关键字搜索） */
+    /** 列出腾讯云点播中尚未绑定到任何课时的视频（支持按名称搜索、分页） */
     @GetMapping("/files")
     public ApiResult<Map<String, Object>> files(@RequestParam(required = false) String keyword,
                                                 @RequestParam(defaultValue = "0") long offset,
@@ -78,21 +88,69 @@ public class AdminVodController {
         if (!vodOpenApiClient.configured()) {
             throw new ApiException(BizCode.BAD_REQUEST, "腾讯云 VOD 尚未配置");
         }
-        com.fasterxml.jackson.databind.JsonNode resp = vodOpenApiClient.searchMedia(keyword, offset, limit);
-        java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
-        for (com.fasterxml.jackson.databind.JsonNode m : resp.path("MediaInfoSet")) {
-            com.fasterxml.jackson.databind.JsonNode basic = m.path("BasicInfo");
-            java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
-            item.put("fileId", m.path("FileId").asText(""));
-            item.put("name", basic.path("Name").asText(""));
-            item.put("duration", basic.path("Duration").asLong(0));
-            item.put("coverUrl", basic.path("CoverUrl").asText(""));
-            item.put("createTime", basic.path("CreateTime").asText(""));
-            list.add(item);
+        long safeOffset = Math.max(offset, 0);
+        long safeLimit = Math.min(Math.max(limit, 1), 50);
+        java.util.Set<String> bound = new java.util.HashSet<>(lessonRepository.findBoundVodFileIds());
+
+        // 逐页扫描点播（排除已绑定），再对过滤后的结果分页
+        java.util.List<Map<String, Object>> unbound = new java.util.ArrayList<>();
+        long scanOffset = 0;
+        int pageSize = 50;
+        for (int page = 0; page < 6; page++) {
+            com.fasterxml.jackson.databind.JsonNode resp = vodOpenApiClient.searchMedia(keyword, scanOffset, pageSize);
+            com.fasterxml.jackson.databind.JsonNode set = resp.path("MediaInfoSet");
+            if (!set.isArray() || set.isEmpty()) {
+                break;
+            }
+            for (com.fasterxml.jackson.databind.JsonNode m : set) {
+                String fileId = m.path("FileId").asText("");
+                if (fileId.isEmpty() || bound.contains(fileId)) {
+                    continue;
+                }
+                com.fasterxml.jackson.databind.JsonNode basic = m.path("BasicInfo");
+                java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
+                item.put("fileId", fileId);
+                item.put("name", basic.path("Name").asText(""));
+                item.put("duration", basic.path("Duration").asLong(0));
+                item.put("coverUrl", basic.path("CoverUrl").asText(""));
+                item.put("createTime", basic.path("CreateTime").asText(""));
+                unbound.add(item);
+            }
+            long total = resp.path("TotalCount").asLong(0);
+            scanOffset += set.size();
+            if (scanOffset >= total || set.size() < pageSize) {
+                break;
+            }
         }
+
+        java.util.List<Map<String, Object>> pageList = unbound.stream()
+                .skip(safeOffset)
+                .limit(safeLimit)
+                .collect(java.util.stream.Collectors.toList());
         java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
-        result.put("list", list);
-        result.put("totalCount", resp.path("TotalCount").asLong(list.size()));
+        result.put("list", pageList);
+        result.put("totalCount", unbound.size());
+        return ApiResult.ok(result);
+    }
+
+    /** 管理端预览点播视频：签发播放凭证（不校验购课权益） */
+    @GetMapping("/files/{fileId}/preview")
+    public ApiResult<Map<String, Object>> preview(@PathVariable String fileId) {
+        if (appId <= 0 || vodPlayKey == null || vodPlayKey.isBlank()) {
+            throw new ApiException(BizCode.BAD_REQUEST, "点播播放未配置（appId / play-key）");
+        }
+        boolean adaptive;
+        try {
+            adaptive = mediaStatusService.hasAdaptiveStream(fileId);
+        } catch (Exception e) {
+            adaptive = false;
+        }
+        String psign = psignGenerator.generate(appId, fileId, vodPlayKey, 3600, null,
+                adaptive, adaptiveDefinition);
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("fileId", fileId);
+        result.put("appId", appId);
+        result.put("psign", psign);
         return ApiResult.ok(result);
     }
 

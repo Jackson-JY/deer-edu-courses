@@ -118,6 +118,11 @@ export function listVodFiles(params: { keyword?: string; offset?: number; limit?
   return get<{ list: VodFileItem[]; totalCount: number }>('/api/admin/vod/files', params)
 }
 
+/** 获取点播视频预览播放凭证 */
+export function getVodPreview(fileId: string) {
+  return get<{ fileId: string; appId: number; psign: string }>(`/api/admin/vod/files/${fileId}/preview`)
+}
+
 export interface AdminUser {
   id: number
   phone: string
