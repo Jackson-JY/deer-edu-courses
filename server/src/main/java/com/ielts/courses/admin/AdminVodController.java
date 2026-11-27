@@ -70,6 +70,32 @@ public class AdminVodController {
         ));
     }
 
+    /** 列出腾讯云点播已有视频，供课时绑定（支持按名称关键字搜索） */
+    @GetMapping("/files")
+    public ApiResult<Map<String, Object>> files(@RequestParam(required = false) String keyword,
+                                                @RequestParam(defaultValue = "0") long offset,
+                                                @RequestParam(defaultValue = "20") long limit) {
+        if (!vodOpenApiClient.configured()) {
+            throw new ApiException(BizCode.BAD_REQUEST, "腾讯云 VOD 尚未配置");
+        }
+        com.fasterxml.jackson.databind.JsonNode resp = vodOpenApiClient.searchMedia(keyword, offset, limit);
+        java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
+        for (com.fasterxml.jackson.databind.JsonNode m : resp.path("MediaInfoSet")) {
+            com.fasterxml.jackson.databind.JsonNode basic = m.path("BasicInfo");
+            java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("fileId", m.path("FileId").asText(""));
+            item.put("name", basic.path("Name").asText(""));
+            item.put("duration", basic.path("Duration").asLong(0));
+            item.put("coverUrl", basic.path("CoverUrl").asText(""));
+            item.put("createTime", basic.path("CreateTime").asText(""));
+            list.add(item);
+        }
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("list", list);
+        result.put("totalCount", resp.path("TotalCount").asLong(list.size()));
+        return ApiResult.ok(result);
+    }
+
     /**
      * 对存量视频发起转自适应码流任务（模板取配置，默认预置 Adaptive-HLS 10）。
      * 转码完成后播放凭证会自动切换为 HLS（状态查询带缓存，本接口会主动清缓存）。

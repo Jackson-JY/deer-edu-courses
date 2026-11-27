@@ -11,6 +11,9 @@ public interface ChapterRepository extends JpaRepository<Chapter, Long> {
 
     List<Chapter> findByCourseIdOrderBySortAsc(Long courseId);
 
+    /** 稳定排序：sort 相同时按 id 兜底 */
+    List<Chapter> findByCourseIdOrderBySortAscIdAsc(Long courseId);
+
     @Transactional
     long deleteByCourseId(Long courseId);
 }

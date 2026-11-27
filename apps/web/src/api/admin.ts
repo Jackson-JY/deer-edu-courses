@@ -100,6 +100,24 @@ export function sortLessons(courseId: number, chapterId: number, lessonIds: numb
   return put<void>(`/api/admin/courses/${courseId}/chapters/${chapterId}/lessons/sort`, lessonIds)
 }
 
+/** 绑定/更换课时视频（只更新 vodFileId） */
+export function bindLessonVideo(courseId: number, lessonId: number, vodFileId: string) {
+  return put<AdminLesson>(`/api/admin/courses/${courseId}/lessons/${lessonId}/video`, { vodFileId })
+}
+
+export interface VodFileItem {
+  fileId: string
+  name: string
+  duration: number
+  coverUrl: string
+  createTime: string
+}
+
+/** 列出腾讯云点播已有视频 */
+export function listVodFiles(params: { keyword?: string; offset?: number; limit?: number }) {
+  return get<{ list: VodFileItem[]; totalCount: number }>('/api/admin/vod/files', params)
+}
+
 export interface AdminUser {
   id: number
   phone: string

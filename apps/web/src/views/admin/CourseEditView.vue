@@ -6,8 +6,9 @@ import {
   getAdminCourse, createAdminCourse, updateAdminCourse,
   createChapter, updateChapter, deleteChapter,
   createLesson, updateLesson, deleteLesson, sortLessons,
+  bindLessonVideo, listVodFiles,
   deleteMaterial, uploadCover, uploadMaterialFile,
-  type AdminCourse, type AdminChapter, type AdminLesson, type AdminMaterial,
+  type AdminCourse, type AdminChapter, type AdminLesson, type AdminMaterial, type VodFileItem,
 } from '@/api/admin'
 import { uploadVideoToVod } from '@/utils/vod-upload'
 
@@ -42,6 +43,18 @@ const uploadProgress = ref(0)
 const uploadLessonId = ref<number | null>(null)
 const videoFileRef = ref<HTMLInputElement | null>(null)
 const pendingUploadLesson = ref<AdminLesson | null>(null)
+// 上传成功但绑定失败时保留 fileId，供「重试关联」使用
+const bindFailed = ref<{ lessonId: number; fileId: string } | null>(null)
+
+// 从点播选择已有视频
+const vodDialog = ref(false)
+const vodLesson = ref<AdminLesson | null>(null)
+const vodKeyword = ref('')
+const vodLoading = ref(false)
+const vodFiles = ref<VodFileItem[]>([])
+const vodOffset = ref(0)
+const vodTotal = ref(0)
+const VOD_PAGE_SIZE = 20
 
 // 封面上传状态
 const uploadingCover = ref(false)
@@ -141,11 +154,14 @@ async function removeChapter(c: AdminChapter) {
 async function saveLesson() {
   if (!lessonForm.value.title || activeChapterId.value == null) return
   if (!courseId) return
+  // 只提交标题/试看：sort 与 vodFileId 分别由排序接口、视频绑定接口维护，
+  // 避免用页面中的旧值覆盖服务端已生效的排序与视频关联
+  const payload = { title: lessonForm.value.title, freeTrial: lessonForm.value.freeTrial }
   try {
     if (editingLessonId.value) {
-      await updateLesson(courseId, editingLessonId.value, lessonForm.value)
+      await updateLesson(courseId, editingLessonId.value, payload)
     } else {
-      await createLesson(courseId, activeChapterId.value, lessonForm.value)
+      await createLesson(courseId, activeChapterId.value, payload)
     }
     lessonForm.value = { title: '', freeTrial: false }
     editingLessonId.value = null
@@ -200,6 +216,10 @@ async function persistLessonOrder(c: AdminChapter) {
   if (!courseId) return
   try {
     await sortLessons(courseId, c.id!, lessonIdsOf(c))
+    // 同步本地 sort，避免后续课时保存把旧顺序写回
+    ;(c.lessons || []).forEach((l, i) => {
+      l.sort = i
+    })
   } catch (err: any) {
     ElMessage.error('保存排序失败：' + (err?.message || '未知错误'))
     await load() // 失败则回滚到服务端顺序
@@ -283,14 +303,13 @@ async function onVideoFileChange(e: Event) {
       },
     })
 
-    // 回写 fileId 到课时
-    await updateLesson(courseId, lesson.id!, {
-      ...lesson,
-      vodFileId: result.fileId,
-    })
-
-    ElMessage.success(`视频上传成功（fileId: ${result.fileId}）`)
-    load()
+    // 必须拿到有效 fileId 才绑定，避免把已有视频关联清空
+    const fileId = typeof result?.fileId === 'string' ? result.fileId.trim() : ''
+    if (!fileId) {
+      ElMessage.error('视频已上传但未获取到 fileId，请在点播中确认后重试')
+      return
+    }
+    await bindToLesson(lesson.id!, fileId)
   } catch (err: any) {
     ElMessage.error('视频上传失败：' + (err?.message || '未知错误'))
   } finally {
@@ -298,6 +317,91 @@ async function onVideoFileChange(e: Event) {
     uploadProgress.value = 0
     uploadLessonId.value = null
   }
+}
+
+/** 只绑定视频，与上传解耦；失败时保留 fileId 供重试 */
+async function bindToLesson(lessonId: number, fileId: string): Promise<boolean> {
+  if (!courseId) return false
+  try {
+    await bindLessonVideo(courseId, lessonId, fileId)
+    bindFailed.value = null
+    ElMessage.success('视频已关联到课时')
+    await load()
+    return true
+  } catch (err: any) {
+    bindFailed.value = { lessonId, fileId }
+    ElMessage.error('视频已上传，但关联课时失败：' + (err?.message || '未知错误') + '，可点击「重试关联」')
+    return false
+  }
+}
+
+async function retryBind(lessonId: number) {
+  if (!bindFailed.value || bindFailed.value.lessonId !== lessonId) return
+  await bindToLesson(lessonId, bindFailed.value.fileId)
+}
+
+// ===== 从点播选择已有视频 =====
+function openVodPicker(l: AdminLesson) {
+  vodLesson.value = l
+  vodKeyword.value = ''
+  vodFiles.value = []
+  vodOffset.value = 0
+  vodTotal.value = 0
+  vodDialog.value = true
+  loadVodFiles()
+}
+
+async function loadVodFiles() {
+  vodLoading.value = true
+  try {
+    const res = await listVodFiles({
+      keyword: vodKeyword.value.trim() || undefined,
+      offset: vodOffset.value,
+      limit: VOD_PAGE_SIZE,
+    })
+    vodFiles.value = res.list
+    vodTotal.value = res.totalCount
+  } catch (err: any) {
+    ElMessage.error('加载点播视频失败：' + (err?.message || '未知错误'))
+  } finally {
+    vodLoading.value = false
+  }
+}
+
+function searchVod() {
+  vodOffset.value = 0
+  loadVodFiles()
+}
+
+function vodPrev() {
+  if (vodOffset.value <= 0) return
+  vodOffset.value = Math.max(0, vodOffset.value - VOD_PAGE_SIZE)
+  loadVodFiles()
+}
+
+function vodNext() {
+  if (vodOffset.value + VOD_PAGE_SIZE >= vodTotal.value) return
+  vodOffset.value += VOD_PAGE_SIZE
+  loadVodFiles()
+}
+
+async function chooseVod(f: any) {
+  if (!vodLesson.value?.id) return
+  try {
+    await bindLessonVideo(courseId!, vodLesson.value.id, f.fileId)
+    ElMessage.success('已绑定视频')
+    vodDialog.value = false
+    await load()
+  } catch (err: any) {
+    ElMessage.error('绑定失败：' + (err?.message || '未知错误'))
+  }
+}
+
+function fmtDuration(sec: number): string {
+  if (!sec) return '-'
+  const m = Math.floor(sec / 60)
+  const s = Math.round(sec % 60)
+  return `${m}:${String(s).padStart(2, '0')}`
 }
 
 // 封面上传
@@ -479,6 +583,13 @@ onMounted(load)
                 >
                   {{ l.vodFileId ? '重新上传' : '上传视频' }}
                 </el-button>
+                <el-button link type="primary" @click="openVodPicker(l)">从点播选择</el-button>
+                <el-button
+                  v-if="bindFailed && bindFailed.lessonId === l.id"
+                  link
+                  type="danger"
+                  @click="retryBind(l.id!)"
+                >重试关联</el-button>
                 <el-button
                   link
                   type="primary"
@@ -521,6 +632,44 @@ onMounted(load)
         </div>
       </div>
     </div>
+
+    <!-- 从点播选择已有视频 -->
+    <el-dialog v-model="vodDialog" title="从点播选择视频" width="560px">
+      <div class="vod-toolbar">
+        <el-input
+          v-model="vodKeyword"
+          placeholder="按视频名称搜索"
+          clearable
+          style="flex: 1"
+          @keyup.enter="searchVod"
+        />
+        <el-button type="primary" @click="searchVod">搜索</el-button>
+      </div>
+      <p v-if="vodLesson" class="vod-tip">
+        绑定到课时：<b>{{ vodLesson.title }}</b>
+      </p>
+      <el-table v-loading="vodLoading" :data="vodFiles" border max-height="380">
+        <el-table-column prop="name" label="视频名称" min-width="220" show-overflow-tooltip />
+        <el-table-column label="时长" width="80">
+          <template #default="{ row }">{{ fmtDuration(row.duration) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="80">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="chooseVod(row)">选择</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="vod-pager">
+        <span class="muted">共 {{ vodTotal }} 条</span>
+        <div>
+          <el-button size="small" :disabled="vodOffset <= 0" @click="vodPrev">上一页</el-button>
+          <el-button size="small" :disabled="vodOffset + VOD_PAGE_SIZE >= vodTotal" @click="vodNext">下一页</el-button>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="vodDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 隐藏的视频文件选择 -->
     <input
@@ -619,6 +768,10 @@ onMounted(load)
 .lesson-form { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
 .lesson-form .el-input { flex: 1; }
 .section-tip { font-size: 12px; color: var(--muted-foreground); margin: 0 0 12px; }
+.vod-toolbar { display: flex; gap: 10px; margin-bottom: 12px; }
+.vod-tip { font-size: 13px; margin: 0 0 10px; color: var(--muted-foreground); }
+.vod-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 13px; }
+.muted { color: var(--muted-foreground); }
 @media (max-width: 768px) {
   .course-form { max-width: 100%; }
   .chapter-form { flex-direction: column; max-width: 100%; }

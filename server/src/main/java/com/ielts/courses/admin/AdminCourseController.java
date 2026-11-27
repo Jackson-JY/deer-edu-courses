@@ -1,7 +1,9 @@
 package com.ielts.courses.admin;
 
 import com.ielts.courses.catalog.*;
+import com.ielts.courses.common.ApiException;
 import com.ielts.courses.common.ApiResult;
+import com.ielts.courses.common.BizCode;
 import com.ielts.courses.play.EntitlementRepository;
 import com.ielts.courses.play.WatchRecordRepository;
 import jakarta.validation.Valid;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,9 +68,9 @@ public class AdminCourseController {
     public ApiResult<Map<String, Object>> detail(@PathVariable Long id) {
         Course course = courseRepository.findById(id).orElseThrow();
         Map<String, Object> result = toAdminCourseMap(course);
-        List<Chapter> chapters = chapterRepository.findByCourseIdOrderBySortAsc(id);
+        List<Chapter> chapters = chapterRepository.findByCourseIdOrderBySortAscIdAsc(id);
         for (Chapter chapter : chapters) {
-            chapter.setLessons(lessonRepository.findByChapterIdOrderBySortAsc(chapter.getId()));
+            chapter.setLessons(lessonRepository.findByChapterIdOrderBySortAscIdAsc(chapter.getId()));
         }
         result.put("chapters", chapters);
         result.put("materials", materialRepository.findByCourseIdOrderByIdAsc(id));
@@ -149,18 +152,30 @@ public class AdminCourseController {
         lesson.setVodFileId(req.vodFileId());
         lesson.setDuration(req.duration() == null ? 0 : req.duration());
         lesson.setFreeTrial(Boolean.TRUE.equals(req.freeTrial()) ? 1 : 0);
-        lesson.setSort(req.sort() == null ? 0 : req.sort());
+        // 未指定 sort 时追加到章节末尾，避免新课时默认 0 与首课时冲突
+        lesson.setSort(req.sort() == null ? lessonRepository.findMaxSortByChapterId(chapterId) + 1 : req.sort());
         return ApiResult.ok(lessonRepository.save(lesson));
     }
 
+    /** 编辑课时：只更新标题/时长/试看；视频绑定与排序走专用接口，避免被旧值覆盖 */
     @PutMapping("/{courseId}/lessons/{lessonId}")
     public ApiResult<Lesson> updateLesson(@PathVariable Long lessonId, @Valid @RequestBody LessonReq req) {
         Lesson lesson = lessonRepository.findById(lessonId).orElseThrow();
         lesson.setTitle(req.title());
-        lesson.setVodFileId(req.vodFileId());
         lesson.setDuration(req.duration() == null ? 0 : req.duration());
         lesson.setFreeTrial(Boolean.TRUE.equals(req.freeTrial()) ? 1 : 0);
-        lesson.setSort(req.sort() == null ? 0 : req.sort());
+        return ApiResult.ok(lessonRepository.save(lesson));
+    }
+
+    /** 绑定/更换课时视频：只写 vodFileId，不影响其他字段 */
+    @PutMapping("/{courseId}/lessons/{lessonId}/video")
+    public ApiResult<Lesson> bindVideo(@PathVariable Long courseId, @PathVariable Long lessonId,
+                                       @Valid @RequestBody VideoReq req) {
+        Lesson lesson = lessonRepository.findById(lessonId).orElseThrow();
+        if (!courseId.equals(lesson.getCourseId())) {
+            throw new ApiException(BizCode.BAD_REQUEST, "课时不属于该课程");
+        }
+        lesson.setVodFileId(req.vodFileId());
         return ApiResult.ok(lessonRepository.save(lesson));
     }
 
@@ -173,24 +188,29 @@ public class AdminCourseController {
         return ApiResult.ok();
     }
 
-    /** 批量调整章节下课时顺序：按 lessonIds 数组顺序重设 sort（0,1,2...）。 */
+    /** 批量调整章节下课时顺序：按 lessonIds 顺序重排为 0..n-1，未出现在数组中的课时追加到末尾。 */
     @PutMapping("/{courseId}/chapters/{chapterId}/lessons/sort")
     @Transactional
     public ApiResult<Void> sortLessons(@PathVariable Long courseId, @PathVariable Long chapterId,
                                        @RequestBody List<Long> lessonIds) {
-        if (lessonIds == null || lessonIds.isEmpty()) {
-            return ApiResult.ok();
-        }
-        List<Lesson> lessons = lessonRepository.findByChapterIdOrderBySortAsc(chapterId);
+        List<Lesson> lessons = lessonRepository.findByChapterIdOrderBySortAscIdAsc(chapterId);
         Map<Long, Lesson> byId = lessons.stream().collect(Collectors.toMap(Lesson::getId, l -> l));
-        for (int i = 0; i < lessonIds.size(); i++) {
-            Lesson lesson = byId.get(lessonIds.get(i));
-            // 仅接受属于该章节且该课程的课时，忽略非法 id
-            if (lesson != null && courseId.equals(lesson.getCourseId())) {
-                lesson.setSort(i);
+        List<Lesson> ordered = new ArrayList<>();
+        if (lessonIds != null) {
+            for (Long id : lessonIds) {
+                // 仅接受属于该章节且该课程的课时，忽略非法 id
+                Lesson lesson = byId.remove(id);
+                if (lesson != null && courseId.equals(lesson.getCourseId())) {
+                    ordered.add(lesson);
+                }
             }
         }
-        lessonRepository.saveAll(byId.values());
+        // 未提交的课时按原 sort/id 顺序追加，保证编号连续唯一
+        ordered.addAll(byId.values());
+        for (int i = 0; i < ordered.size(); i++) {
+            ordered.get(i).setSort(i);
+        }
+        lessonRepository.saveAll(ordered);
         return ApiResult.ok();
     }
 
@@ -252,5 +272,8 @@ public class AdminCourseController {
             Boolean freeTrial,
             Integer sort
     ) {
+    }
+
+    public record VideoReq(@NotBlank(message = "视频 fileId 不能为空") String vodFileId) {
     }
 }

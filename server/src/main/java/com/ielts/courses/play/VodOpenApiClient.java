@@ -107,6 +107,24 @@ public class VodOpenApiClient {
         return resp.path("TaskId").asText(null);
     }
 
+    /** 搜索点播媒体列表（SearchMedia），供管理端把已有视频绑定到课时 */
+    public JsonNode searchMedia(String text, long offset, long limit) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (text != null && !text.isBlank()) {
+                body.put("Text", text.trim());
+            }
+            body.put("Offset", Math.max(offset, 0));
+            body.put("Limit", Math.min(Math.max(limit, 1), 50));
+            if (subAppId > 0) {
+                body.put("SubAppId", subAppId);
+            }
+            return call("SearchMedia", mapper.writeValueAsString(body));
+        } catch (Exception e) {
+            throw new RuntimeException("查询 VOD 媒体列表失败: " + e.getMessage(), e);
+        }
+    }
+
     private JsonNode call(String action, String jsonBody) throws Exception {
         long ts = Instant.now().getEpochSecond();
         String date = DateTimeFormatter.ofPattern("yyyy-MM-dd")

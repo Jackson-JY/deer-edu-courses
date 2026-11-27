@@ -15,6 +15,13 @@ public interface LessonRepository extends JpaRepository<Lesson, Long> {
 
     List<Lesson> findByChapterIdOrderBySortAsc(Long chapterId);
 
+    /** 稳定排序：sort 相同时按 id 兜底，避免顺序不确定 */
+    List<Lesson> findByChapterIdOrderBySortAscIdAsc(Long chapterId);
+
+    /** 该章节当前最大 sort，用于新课时追加到末尾 */
+    @Query("select coalesce(max(l.sort), -1) from Lesson l where l.chapterId = :chapterId")
+    int findMaxSortByChapterId(@Param("chapterId") Long chapterId);
+
     long countByCourseId(Long courseId);
 
     @Transactional

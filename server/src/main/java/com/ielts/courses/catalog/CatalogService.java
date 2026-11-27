@@ -34,9 +34,9 @@ public class CatalogService {
     public CourseDetail getCourseDetail(Long courseId) {
         Course course = courseRepository.findById(courseId)
                 .orElseThrow(() -> new ApiException(BizCode.NOT_FOUND));
-        List<Chapter> chapters = chapterRepository.findByCourseIdOrderBySortAsc(courseId);
+        List<Chapter> chapters = chapterRepository.findByCourseIdOrderBySortAscIdAsc(courseId);
         for (Chapter chapter : chapters) {
-            chapter.setLessons(lessonRepository.findByChapterIdOrderBySortAsc(chapter.getId()));
+            chapter.setLessons(lessonRepository.findByChapterIdOrderBySortAscIdAsc(chapter.getId()));
         }
         List<Material> materials = materialRepository.findByCourseIdOrderByIdAsc(courseId);
         return new CourseDetail(course, chapters, materials);
