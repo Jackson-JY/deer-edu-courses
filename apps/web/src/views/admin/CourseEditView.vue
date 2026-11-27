@@ -64,6 +64,8 @@ const previewVideoEl = ref<HTMLVideoElement | null>(null)
 let previewPlayer: any = null
 
 async function openPreview(f: any) {
+  // 若上一次实例未销毁干净，先清理，避免继续播放旧视频
+  handlePreviewClose()
   previewName.value = f.name || f.fileId
   previewDialog.value = true
   await nextTick()
@@ -72,7 +74,6 @@ async function openPreview(f: any) {
     await loadTCPlayer()
     await loadTCPlayerCSS()
     if (!previewVideoEl.value) return
-    destroyPreviewPlayer()
     const t = parseCurrentTimeFromPsign(cred.psign) || Math.floor(Date.now() / 1000)
     previewPlayer = new (window as any).TCPlayer(previewVideoEl.value, {
       fileID: cred.fileId,
@@ -88,11 +89,17 @@ async function openPreview(f: any) {
   }
 }
 
-function destroyPreviewPlayer() {
-  if (previewPlayer && typeof previewPlayer.destroy === 'function') {
-    previewPlayer.destroy()
+function handlePreviewClose() {
+  if (previewPlayer) {
+    try {
+      previewPlayer.pause?.()
+      previewPlayer.destroy?.()
+    } catch {
+      // 播放器已销毁时忽略
+    }
   }
   previewPlayer = null
+  previewVideoEl.value = null
 }
 
 // 封面上传状态
@@ -717,7 +724,8 @@ onMounted(load)
       :title="'视频预览 · ' + previewName"
       width="720px"
       append-to-body
-      @closed="destroyPreviewPlayer"
+      destroy-on-close
+      @close="handlePreviewClose"
     >
       <div class="preview-wrap">
         <video ref="previewVideoEl" class="preview-video" playsinline />
